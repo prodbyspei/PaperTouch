@@ -251,7 +251,7 @@ fun PaperTouchApp() {
                     grainStrength = engineState.grainStrength,
                     inkSoftness = engineState.inkSoftness,
                     widthPx = viewportSize.width.toFloat(),
-                    heightPx = viewportSize.height.toFloat()
+                    heightPx = viewportSize.height.toFloat(),
                     scrollOffset = if (currentBook is LoadedBook.TextBook) textScrollState.value.toFloat() else 0f
                 )
                 .background(Color.White)
