@@ -16,7 +16,9 @@ import org.intellij.lang.annotations.Language
 const val MATTE_PAPER_AGSL = """
     uniform shader composable;
     uniform float2 resolution;
-    uniform float scrollOffset;     // Kaydırma miktarı (piksel) - Kağıt yazıyla birlikte akar
+    uniform float scrollOffset;     // Dikey kaydırma miktarı (piksel)
+    uniform float zoom;             // PDF yakınlaştırma oranı (1.0 = normal)
+    uniform float2 panOffset;       // PDF kaydırma ofseti (x, y)
     uniform float matteIntensity;   // 0.0 = Parlak, 1.0 = Tam Mat
     uniform float paperWarmth;      // 0.0 = Serin Mat Ekran, 1.0 = Sıcak Kitap Kağıdı
     uniform float grainStrength;    // 0.0 = Pürüzsüz, 1.0 = Belirgin Mat Doku
@@ -41,9 +43,8 @@ const val MATTE_PAPER_AGSL = """
         return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
     }
 
-    // Yazıyla birlikte kayan 3 katmanlı fiziksel kağıt yükseklik haritası
+    // Yazıyla birlikte kayan ve yakınlaşan 3 katmanlı fiziksel kağıt yükseklik haritası
     float paperHeight(float2 p) {
-        // Yüksek PPI ekranlarda çıplak gözle hissedilecek kağıt hamuru ölçeği
         float pulp = valueNoise(p * 0.028) * 0.45;
         float medium = valueNoise(p * 0.11) * 0.30;
         float fiberH = valueNoise(float2(p.x * 0.09, p.y * 0.42)) * 0.15;
@@ -57,8 +58,11 @@ const val MATTE_PAPER_AGSL = """
             return original;
         }
 
-        // Kağıt koordinatı: Sayfa kaydırıldıkça doku da yazıyla birebir kayar
-        float2 paperCoord = fragCoord + float2(0.0, scrollOffset);
+        // Kağıt koordinatı: Hem metin kaydırmasına hem PDF zoom/pan hareketine birebir kilitli
+        float2 center = resolution * 0.5;
+        float safeZoom = max(zoom, 0.01);
+        float2 contentCoord = (fragCoord - center - panOffset) / safeZoom + center;
+        float2 paperCoord = contentCoord + float2(0.0, scrollOffset);
 
         // ==================== 1. MÜREKKEP EMİLİMİ (INK BLEED) ====================
         float3 centerCol = float3(original.rgb);
@@ -76,17 +80,15 @@ const val MATTE_PAPER_AGSL = """
         }
 
         // ==================== 2. MAT EKRAN RENK & KONTRAST FİZİĞİ ====================
-        // Mat ekranlar aşırı OLED doygunluğunu kırar ve siyahları kadifemsi kömür grisine çeker
         float luma = dot(col, float3(0.299, 0.587, 0.114));
-        col = mix(col, float3(luma), 0.18); // Hafif mat doygunluk kırma
+        col = mix(col, float3(luma), 0.18);
 
-        // Gerçek mat panel / E-Ink gama ve kontrast sıkıştırması
         col = pow(clamp(col, 0.0, 1.0), float3(0.92));
         float blackFloor = mix(0.09, 0.21, inkSoftness);
         float whiteCeil = mix(0.91, 0.84, paperWarmth * 0.4 + 0.25);
         col = mix(float3(blackFloor), float3(whiteCeil), col);
 
-        // ==================== 3. KAYAN 3D KAĞIT KABARTMASI (NORMAL MAPPING) ====================
+        // ==================== 3. KAYAN & YAKINLAŞAN 3D KAĞIT KABARTMASI ====================
         float hC = paperHeight(paperCoord);
         float hR = paperHeight(paperCoord + float2(2.2, 0.0));
         float hD = paperHeight(paperCoord + float2(0.0, 2.2));
@@ -96,7 +98,6 @@ const val MATTE_PAPER_AGSL = """
         float3 lightDir = normalize(float3(-0.32, -0.45, 0.83));
         float diffuse = clamp(dot(normal, lightDir), 0.72, 1.18);
 
-        // Kağıt çukurlarında mürekkebin hafifçe koyulaşması + nadir doğal kağıt lifi
         float paperMod = (hC - 0.5) * 0.12 * grainStrength;
         col += float3(paperMod * mix(0.55, 1.0, luma));
 
@@ -117,7 +118,6 @@ const val MATTE_PAPER_AGSL = """
         col *= mix(coolMatte, warmPaper, paperWarmth);
         col *= mix(1.0, diffuse, 0.65 * grainStrength + 0.15);
 
-        // Mat ekranda kenarlara doğru yumuşak ışık sönümlemesi + sol cilt gölgesi
         float2 uv = fragCoord / max(resolution, float2(1.0, 1.0));
         float spineShadow = 1.0 - (1.0 - smoothstep(0.0, 0.08, uv.x)) * 0.06;
         float matteFalloff = 1.0 - distance(uv, float2(0.42, 0.35)) * 0.08;
@@ -146,7 +146,10 @@ fun Modifier.mattePaperEffect(
     inkSoftness: Float,
     widthPx: Float,
     heightPx: Float,
-    scrollOffset: Float = 0f
+    scrollOffset: Float = 0f,
+    zoom: Float = 1f,
+    panX: Float = 0f,
+    panY: Float = 0f
 ): Modifier {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val shader = remember { RuntimeShader(MATTE_PAPER_AGSL) }
@@ -154,6 +157,8 @@ fun Modifier.mattePaperEffect(
             if (widthPx > 0f && heightPx > 0f && intensity > 0.001f) {
                 shader.setFloatUniform("resolution", widthPx, heightPx)
                 shader.setFloatUniform("scrollOffset", scrollOffset)
+                shader.setFloatUniform("zoom", zoom)
+                shader.setFloatUniform("panOffset", panX, panY)
                 shader.setFloatUniform("matteIntensity", intensity)
                 shader.setFloatUniform("paperWarmth", paperWarmth)
                 shader.setFloatUniform("grainStrength", grainStrength)
