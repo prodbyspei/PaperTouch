@@ -20,6 +20,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,8 +72,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -122,9 +126,11 @@ fun PaperTouchApp() {
     var eInkFlashAlpha by remember { mutableFloatStateOf(0f) }
     val textScrollState = rememberScrollState()
 
-    // PDF sayfa bitmap'i
+    // PDF sayfa bitmap'i ve yakınlaştırma durumu
     var pdfBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isPdfLoading by remember { mutableStateOf(false) }
+    var pdfZoom by remember { mutableFloatStateOf(1f) }
+    var pdfOffset by remember { mutableStateOf(Offset.Zero) }
 
     // Ortam ışığı sensörü
     val ambientLux by rememberAmbientLux(enabled = engineState.ambientSyncEnabled)
@@ -190,6 +196,8 @@ fun PaperTouchApp() {
                 result.onSuccess { book ->
                     currentBook = book
                     currentPageIndex = 0
+                    pdfZoom = 1f
+                    pdfOffset = Offset.Zero
                 }.onFailure { err ->
                     snackbarHostState.showSnackbar("Dosya açılamadı: ${err.localizedMessage ?: "Bilinmeyen hata"}")
                 }
@@ -197,16 +205,17 @@ fun PaperTouchApp() {
         }
     }
 
-    // PDF sayfasını render et
+    // PDF sayfasını render et (yüksek çözünürlükte net yakınlaştırma için)
     LaunchedEffect(currentBook, currentPageIndex, viewportSize.width) {
         val book = currentBook
+        pdfOffset = Offset.Zero
         if (book is LoadedBook.PdfBook && viewportSize.width > 0) {
             isPdfLoading = true
             pdfBitmap = BookLoader.renderPdfPage(
                 context = context,
                 uri = book.uri,
                 pageIndex = currentPageIndex,
-                targetWidth = viewportSize.width.coerceIn(720, 1800)
+                targetWidth = (viewportSize.width * 2).coerceIn(1080, 2400)
             )
             isPdfLoading = false
         } else {
@@ -253,7 +262,11 @@ fun PaperTouchApp() {
                     inkSoftness = engineState.inkSoftness,
                     widthPx = viewportSize.width.toFloat(),
                     heightPx = viewportSize.height.toFloat(),
-                    scrollOffset = if (currentBook is LoadedBook.TextBook) textScrollState.value.toFloat() else 0f
+                    scrollOffset = if (engineState.realisticPaperScroll && currentBook is LoadedBook.TextBook) {
+                        textScrollState.value.toFloat()
+                    } else {
+                        0f
+                    }
                 )
                 .background(Color.White)
                 .clickable(
@@ -338,7 +351,23 @@ fun PaperTouchApp() {
                         modifier = Modifier
                             .fillMaxSize()
                             .statusBarsPadding()
-                            .navigationBarsPadding(),
+                            .navigationBarsPadding()
+                            .pointerInput(viewportSize) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val newZoom = (pdfZoom * zoom).coerceIn(1f, 3f)
+                                    pdfZoom = newZoom
+                                    if (newZoom <= 1.01f) {
+                                        pdfOffset = Offset.Zero
+                                    } else {
+                                        val maxX = (viewportSize.width * (newZoom - 1f)) / 2f
+                                        val maxY = (viewportSize.height * (newZoom - 1f)) / 2f
+                                        pdfOffset = Offset(
+                                            x = (pdfOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                            y = (pdfOffset.y + pan.y).coerceIn(-maxY, maxY)
+                                        )
+                                    }
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         if (isPdfLoading) {
@@ -349,7 +378,13 @@ fun PaperTouchApp() {
                                 contentDescription = "PDF Sayfası ${currentPageIndex + 1}",
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(vertical = 56.dp),
+                                    .padding(vertical = 56.dp)
+                                    .graphicsLayer(
+                                        scaleX = pdfZoom,
+                                        scaleY = pdfZoom,
+                                        translationX = pdfOffset.x,
+                                        translationY = pdfOffset.y
+                                    ),
                                 contentScale = ContentScale.Fit
                             )
                         }
@@ -542,6 +577,7 @@ fun PaperTouchApp() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -557,6 +593,13 @@ fun PaperTouchApp() {
                     subtitle = "Parlak ekranı dokulu kağıt yüzeyine dönüştür",
                     checked = engineState.isMatteMode,
                     onCheckedChange = { engineState = engineState.copy(isMatteMode = it) }
+                )
+
+                SettingSwitchRow(
+                    title = "Realistik Kağıt Kaydırma",
+                    subtitle = "Kağıt dokusu ve lifleri yazıyla birlikte kayar",
+                    checked = engineState.realisticPaperScroll,
+                    onCheckedChange = { engineState = engineState.copy(realisticPaperScroll = it) }
                 )
 
                 SettingSwitchRow(
@@ -598,6 +641,15 @@ fun PaperTouchApp() {
                         label = "Yazı Boyutu (${fontSizeSp.toInt()} sp)",
                         value = (fontSizeSp - 14f) / 14f,
                         onValueChange = { fontSizeSp = 14f + (it * 14f) }
+                    )
+                } else {
+                    SettingSlider(
+                        label = "PDF Yakınlaştırma (%${(pdfZoom * 100).toInt()})",
+                        value = (pdfZoom - 1f) / 2f,
+                        onValueChange = {
+                            pdfZoom = 1f + (it * 2f)
+                            if (pdfZoom <= 1.01f) pdfOffset = Offset.Zero
+                        }
                     )
                 }
 
