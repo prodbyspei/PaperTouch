@@ -266,7 +266,10 @@ fun PaperTouchApp() {
                         textScrollState.value.toFloat()
                     } else {
                         0f
-                    }
+                    },
+                    zoom = if (engineState.realisticPaperScroll && currentBook is LoadedBook.PdfBook) pdfZoom else 1f,
+                    panX = if (engineState.realisticPaperScroll && currentBook is LoadedBook.PdfBook) pdfOffset.x else 0f,
+                    panY = if (engineState.realisticPaperScroll && currentBook is LoadedBook.PdfBook) pdfOffset.y else 0f
                 )
                 .background(Color.White)
                 .clickable(
