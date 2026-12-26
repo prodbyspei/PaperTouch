@@ -129,9 +129,8 @@ PaperTouch, GPU üzerinde çalışan özel AGSL shader katmanı sayesinde tam ol
                         val plainText = HtmlCompat.fromHtml(
                             rawHtml,
                             HtmlCompat.FROM_HTML_MODE_LEGACY
-                        ).toString().replace(Regex("\n{3,}"), "
+                        ).toString().replace(Regex("\\n{3,}"), "\n\n").trim()
 
-").trim()
 
                         if (plainText.length > 40) {
                             chapters.add(entry.name to plainText)
