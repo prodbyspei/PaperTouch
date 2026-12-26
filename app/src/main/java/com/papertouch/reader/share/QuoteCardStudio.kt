@@ -1,0 +1,796 @@
+package com.papertouch.reader.share
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.papertouch.reader.notes.AnnotationStore
+import com.papertouch.reader.notes.BookAnnotation
+import com.papertouch.reader.notes.HighlightColor
+import kotlin.random.Random
+
+enum class QuoteTheme(
+    val title: String,
+    val bgColor: Int,
+    val textColor: Int,
+    val accentColor: Int,
+    val subtleColor: Int
+) {
+    PAPER_CREAM(
+        title = "Kağıt",
+        bgColor = 0xFFF3ECE0.toInt(),
+        textColor = 0xFF26231F.toInt(),
+        accentColor = 0xFF8C6D46.toInt(),
+        subtleColor = 0xFF7D7468.toInt()
+    ),
+    MIDNIGHT_INK(
+        title = "Gece",
+        bgColor = 0xFF191816.toInt(),
+        textColor = 0xFFECE6DA.toInt(),
+        accentColor = 0xFFC5A368.toInt(),
+        subtleColor = 0xFF9C9488.toInt()
+    ),
+    BOTANICAL_SAGE(
+        title = "Adaçayı",
+        bgColor = 0xFFDCE2D8.toInt(),
+        textColor = 0xFF1E2A22.toInt(),
+        accentColor = 0xFF4F6B57.toInt(),
+        subtleColor = 0xFF5D6D62.toInt()
+    ),
+    GALLERY_WHITE(
+        title = "Minimal",
+        bgColor = 0xFFF8F7F4.toInt(),
+        textColor = 0xFF1A1A1A.toInt(),
+        accentColor = 0xFF555555.toInt(),
+        subtleColor = 0xFF888888.toInt()
+    )
+}
+
+/**
+ * 1080x1920 (9:16) yüksek çözünürlüklü Instagram Story alıntı kartı üretir.
+ */
+fun renderQuoteCardBitmap(
+    quote: String,
+    bookTitle: String,
+    pageLabel: String,
+    theme: QuoteTheme
+): Bitmap {
+    val width = 1080
+    val height = 1920
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    // 1. Arka plan
+    canvas.drawColor(theme.bgColor)
+
+    // 2. İnce mat kağıt dokusu (prosedürel grain)
+    val grainPaint = Paint()
+    val rng = Random(42)
+    for (i in 0 until 7500) {
+        val x = rng.nextFloat() * width
+        val y = rng.nextFloat() * height
+        val isDark = rng.nextBoolean()
+        grainPaint.color = if (isDark) 0x0A000000 else 0x0AFFFFFF
+        canvas.drawCircle(x, y, rng.nextFloat() * 2.2f + 0.6f, grainPaint)
+    }
+
+    // 3. Zarif dış çerçeve
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+        color = theme.accentColor
+        alpha = 70
+    }
+    canvas.drawRoundRect(RectF(68f, 110f, width - 68f, height - 110f), 28f, 28f, borderPaint)
+
+    // 4. Üst başlık
+    val topLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = theme.subtleColor
+        textSize = 26f
+        letterSpacing = 0.28f
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.CENTER
+    }
+    canvas.drawText("KİTAP ALINTISI", width / 2f, 225f, topLabelPaint)
+
+    // 5. Alıntı metni boyutu (uzunluğa göre otomatik ayar)
+    val cleanQuote = quote.trim()
+    val quoteFontSize = when {
+        cleanQuote.length < 110 -> 58f
+        cleanQuote.length < 240 -> 48f
+        cleanQuote.length < 400 -> 40f
+        else -> 34f
+    }
+
+    val quoteTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = theme.textColor
+        textSize = quoteFontSize
+        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+    }
+
+    val textMaxWidth = width - 240
+    val staticLayout = StaticLayout.Builder
+        .obtain(cleanQuote, 0, cleanQuote.length, quoteTextPaint, textMaxWidth)
+        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setLineSpacing(14f, 1.25f)
+        .setIncludePad(false)
+        .build()
+
+    val blockHeight = staticLayout.height
+    val startY = ((height - blockHeight) / 2f - 40f).coerceIn(360f, 760f)
+
+    // 6. Büyük dekoratif tırnak işareti
+    val quoteMarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = theme.accentColor
+        alpha = 110
+        textSize = 180f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    }
+    canvas.drawText("“", 112f, startY - 12f, quoteMarkPaint)
+
+    // 7. Alıntı metnini çiz
+    canvas.save()
+    canvas.translate(120f, startY)
+    staticLayout.draw(canvas)
+    canvas.restore()
+
+    // 8. Alt ayırıcı çizgi + Kaynak (Kitap adı & Sayfa)
+    val footerY = (startY + blockHeight + 95f).coerceAtMost(height - 340f)
+    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = theme.accentColor
+        alpha = 130
+        strokeWidth = 3f
+    }
+    canvas.drawLine(120f, footerY, 240f, footerY, linePaint)
+
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = theme.textColor
+        textSize = 38f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    }
+    val safeTitle = if (bookTitle.length > 38) bookTitle.take(35) + "..." else bookTitle
+    canvas.drawText(safeTitle, 120f, footerY + 68f, titlePaint)
+
+    val pagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = theme.subtleColor
+        textSize = 28f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    }
+    canvas.drawText(pageLabel, 120f, footerY + 114f, pagePaint)
+
+    // 9. Minimal alt imza
+    val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = theme.subtleColor
+        alpha = 150
+        textSize = 24f
+        letterSpacing = 0.22f
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+    }
+    canvas.drawText("PAPERTOUCH • MAT OKUMA", width / 2f, height - 165f, brandPaint)
+
+    return bitmap
+}
+
+fun saveQuoteBitmapToGallery(context: Context, bitmap: Bitmap): Uri? {
+    val fileName = "PaperTouch_Alinti_${System.currentTimeMillis()}.png"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/PaperTouch")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+    resolver.openOutputStream(uri)?.use { out ->
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+    return uri
+}
+
+fun shareToInstagramStory(context: Context, bitmap: Bitmap) {
+    val uri = saveQuoteBitmapToGallery(context, bitmap)
+    if (uri == null) {
+        Toast.makeText(context, "Görsel kaydedilemedi.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val intent = Intent("com.instagram.share.ADD_TO_STORY").apply {
+            setDataAndType(uri, "image/png")
+            flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            setPackage("com.instagram.android")
+        }
+        context.grantUriPermission(
+            "com.instagram.android",
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+        )
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        // Instagram yüklü değilse genel paylaşım menüsünü aç
+        shareGeneralImage(context, uri)
+    }
+}
+
+fun shareGeneralImage(context: Context, uri: Uri) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "image/png"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+    }
+    context.startActivity(Intent.createChooser(intent, "Alıntı Kartını Paylaş"))
+}
+
+/**
+ * Sayfa metnini paragraf paragraf çizer.
+ * Herhangi bir paragrafa UZUN BASINCA: Altını Çizme, Not Ekleme ve Instagram Alıntı Kartı açılır.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AnnotatablePageContent(
+    bookTitle: String,
+    pageIndex: Int,
+    totalPages: Int,
+    pageText: String,
+    textColor: Color,
+    fontSizeSp: Float = 19f,
+    onTap: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    var annotations by remember(bookTitle) {
+        mutableStateOf(AnnotationStore.loadForBook(context, bookTitle))
+    }
+    var activeParagraph by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var quoteStudioText by remember { mutableStateOf<String?>(null) }
+    var showNotesList by remember { mutableStateOf(false) }
+
+    val paragraphs = remember(pageText) {
+        pageText.split("\n\n").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        paragraphs.forEachIndexed { index, paragraph ->
+            val annotation = annotations.firstOrNull {
+                it.pageIndex == pageIndex && it.paragraphIndex == index
+            }
+            val highlightBg = if (annotation != null && annotation.highlightColor != HighlightColor.NONE) {
+                Color(annotation.highlightColor.argb)
+            } else {
+                Color.Transparent
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(highlightBg)
+                    .combinedClickable(
+                        onClick = onTap,
+                        onLongClick = { activeParagraph = index to paragraph }
+                    )
+                    .padding(horizontal = if (highlightBg != Color.Transparent) 8.dp else 0.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = paragraph,
+                    color = textColor,
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp * 1.62f).sp,
+                    fontFamily = FontFamily.Serif
+                )
+
+                if (annotation != null && annotation.note.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        color = Color(0x14000000),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { activeParagraph = index to paragraph }
+                    ) {
+                        Text(
+                            text = "Not: ${annotation.note}",
+                            color = textColor.copy(alpha = 0.78f),
+                            fontSize = 13.sp,
+                            fontStyle = FontStyle.Italic,
+                            fontFamily = FontFamily.Serif,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Kitapta kayıtlı not/alıntı varsa sayfa sonunda zarif bir erişim düğmesi göster
+        if (annotations.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { showNotesList = true },
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, textColor.copy(alpha = 0.25f)),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                Text(
+                    text = "Altı Çizilenler & Notlar (${annotations.size})",
+                    color = textColor.copy(alpha = 0.8f),
+                    fontSize = 13.sp
+                )
+            }
+        }
+    }
+
+    // 1. Paragraf İşlem Penceresi (Altını Çiz / Not Ekle / Alıntı Kartı)
+    activeParagraph?.let { (pIndex, pText) ->
+        val existing = annotations.firstOrNull {
+            it.pageIndex == pageIndex && it.paragraphIndex == pIndex
+        }
+        ParagraphActionDialog(
+            paragraphText = pText,
+            initialColor = existing?.highlightColor ?: HighlightColor.NONE,
+            initialNote = existing?.note ?: "",
+            onDismiss = { activeParagraph = null },
+            onSave = { color, note ->
+                AnnotationStore.upsert(
+                    context,
+                    BookAnnotation(
+                        id = existing?.id ?: "${bookTitle}_${pageIndex}_$pIndex",
+                        bookTitle = bookTitle,
+                        pageIndex = pageIndex,
+                        paragraphIndex = pIndex,
+                        quoteText = pText,
+                        highlightColor = color,
+                        note = note.trim()
+                    )
+                )
+                annotations = AnnotationStore.loadForBook(context, bookTitle)
+                activeParagraph = null
+            },
+            onOpenQuoteStudio = { selectedText ->
+                activeParagraph = null
+                quoteStudioText = selectedText
+            }
+        )
+    }
+
+    // 2. Instagram Hikaye Alıntı Stüdyosu
+    quoteStudioText?.let { textToShare ->
+        QuoteStudioDialog(
+            initialQuote = textToShare,
+            bookTitle = bookTitle,
+            pageLabel = "Bölüm / Sayfa ${pageIndex + 1} • $totalPages",
+            onDismiss = { quoteStudioText = null }
+        )
+    }
+
+    // 3. Kayıtlı Tüm Notlar ve Altı Çizilenler Listesi
+    if (showNotesList) {
+        AnnotationsListDialog(
+            annotations = annotations,
+            onDismiss = { showNotesList = false },
+            onShareQuote = { quote ->
+                showNotesList = false
+                quoteStudioText = quote
+            }
+        )
+    }
+}
+
+@Composable
+private fun ParagraphActionDialog(
+    paragraphText: String,
+    initialColor: HighlightColor,
+    initialNote: String,
+    onDismiss: () -> Unit,
+    onSave: (HighlightColor, String) -> Unit,
+    onOpenQuoteStudio: (String) -> Unit
+) {
+    var selectedColor by remember { mutableStateOf(initialColor) }
+    var noteText by remember { mutableStateOf(initialNote) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFFF6F1E7)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "Paragraf İşlemleri",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF23201C)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (paragraphText.length > 120) paragraphText.take(120) + "..." else paragraphText,
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    color = Color(0xFF5C554B)
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Altını Çiz / Vurgula",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF3A352E)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HighlightColor.entries.forEach { colorOption ->
+                        val isSelected = selectedColor == colorOption
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (colorOption == HighlightColor.NONE) Color(0xFFE6DFD3)
+                                    else Color(colorOption.argb).copy(alpha = 0.9f)
+                                )
+                                .border(
+                                    width = if (isSelected) 3.dp else 1.dp,
+                                    color = if (isSelected) Color(0xFF23201C) else Color(0x44000000),
+                                    shape = CircleShape
+                                )
+                                .clickable { selectedColor = colorOption },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (colorOption == HighlightColor.NONE) {
+                                Text("✕", fontSize = 14.sp, color = Color(0xFF5A5248))
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("Bu paragrafa not ekle") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 4
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = { onOpenQuoteStudio(paragraphText) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2B2620))
+                ) {
+                    Text("Instagram Hikaye Alıntı Kartı Oluştur", color = Color(0xFFF6F1E7))
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Vazgeç", color = Color(0xFF6B6258))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onSave(selectedColor, noteText) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6E573B))
+                    ) {
+                        Text("Kaydet", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuoteStudioDialog(
+    initialQuote: String,
+    bookTitle: String,
+    pageLabel: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var editableQuote by remember { mutableStateOf(initialQuote) }
+    var selectedTheme by remember { mutableStateOf(QuoteTheme.PAPER_CREAM) }
+
+    val previewBitmap = remember(editableQuote, bookTitle, pageLabel, selectedTheme) {
+        renderQuoteCardBitmap(editableQuote, bookTitle, pageLabel, selectedTheme)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF1D1B19)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Alıntı Kartı Stüdyosu",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF3ECE0)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Canlı 9:16 Kart Önizlemesi
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = "Alıntı Kartı Önizleme",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth(0.62f)
+                        .aspectRatio(9f / 16f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 4 Tema Seçici
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    QuoteTheme.entries.forEach { theme ->
+                        val active = selectedTheme == theme
+                        Surface(
+                            color = if (active) Color(0xFFC5A368) else Color(0xFF2D2A26),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedTheme = theme }
+                        ) {
+                            Text(
+                                text = theme.title,
+                                color = if (active) Color(0xFF191816) else Color(0xFFE0D8CC),
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Alıntı metnini kırpıp düzenleme alanı
+                OutlinedTextField(
+                    value = editableQuote,
+                    onValueChange = { editableQuote = it },
+                    label = { Text("Alıntı metnini düzenle / kısalt", color = Color(0xFFB5ACA0)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 4,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = Color(0xFFF3ECE0),
+                        fontSize = 13.sp
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Button(
+                    onClick = { shareToInstagramStory(context, previewBitmap) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC5A368))
+                ) {
+                    Text(
+                        text = "Instagram Hikayeye At",
+                        color = Color(0xFF191816),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val uri = saveQuoteBitmapToGallery(context, previewBitmap)
+                            if (uri != null) {
+                                shareGeneralImage(context, uri)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0x55F3ECE0))
+                    ) {
+                        Text("Diğer / Paylaş", color = Color(0xFFF3ECE0), fontSize = 13.sp)
+                    }
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(0.6f)
+                    ) {
+                        Text("Kapat", color = Color(0xFFB5ACA0))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnnotationsListDialog(
+    annotations: List<BookAnnotation>,
+    onDismiss: () -> Unit,
+    onShareQuote: (String) -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFFF6F1E7)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "Altı Çizilenler & Notlar",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF23201C)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                annotations.forEachIndexed { idx, item ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (item.highlightColor != HighlightColor.NONE)
+                                    Color(item.highlightColor.argb).copy(alpha = 0.35f)
+                                else Color(0x12000000)
+                            )
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Sayfa ${item.pageIndex + 1}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF6B6258)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = item.quoteText,
+                            fontSize = 14.sp,
+                            fontFamily = FontFamily.Serif,
+                            color = Color(0xFF23201C)
+                        )
+                        if (item.note.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Not: ${item.note}",
+                                fontSize = 13.sp,
+                                fontStyle = FontStyle.Italic,
+                                color = Color(0xFF4F473E)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
+                            onClick = { onShareQuote(item.quoteText) },
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("Hikaye Kartı Yap →", color = Color(0xFF6E573B), fontSize = 13.sp)
+                        }
+                    }
+                    if (idx < annotations.lastIndex) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = Color(0x22000000))
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text("Kapat", color = Color(0xFF23201C))
+                }
+            }
+        }
+    }
+}
