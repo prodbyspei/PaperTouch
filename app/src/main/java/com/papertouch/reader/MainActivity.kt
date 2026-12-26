@@ -1,13 +1,10 @@
 package com.papertouch.reader
 
-import com.papertouch.reader.share.AnnotatablePageContent
 import android.app.Activity
-import android.view.WindowManager
-import androidx.compose.runtime.DisposableEffect
-import com.papertouch.reader.sensor.computeAdaptiveBrightness
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -61,9 +58,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -87,10 +84,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.papertouch.reader.reader.BookLoader
 import com.papertouch.reader.reader.LoadedBook
+import com.papertouch.reader.sensor.computeAdaptiveBrightness
 import com.papertouch.reader.sensor.computeAdaptiveWarmth
 import com.papertouch.reader.sensor.rememberAmbientLux
 import com.papertouch.reader.shader.MatteEngineState
 import com.papertouch.reader.shader.mattePaperEffect
+import com.papertouch.reader.share.AnnotatablePageContent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -146,6 +145,7 @@ fun PaperTouchApp() {
         animationSpec = tween(durationMillis = 500),
         label = "paper_warmth"
     )
+
     // Ortam ışığına göre 1.2 saniyelik yumuşak, göz yormayan parlaklık geçişi
     val targetBrightness = if (engineState.ambientSyncEnabled && engineState.isMatteMode && ambientLux >= 0f) {
         computeAdaptiveBrightness(ambientLux)
@@ -299,16 +299,15 @@ fun PaperTouchApp() {
                                 lineHeight = (fontSizeSp + 12f).sp
                             )
                             Spacer(modifier = Modifier.height(20.dp))
-                                                            AnnotatablePageContent(
-                                    bookTitle = book.title,
-                                    pageIndex = currentPageIndex,
-                                    totalPages = book.chapters.size,
-                                    pageText = chapter.content,
-                                    textColor = Color.Black,
-                                    fontSizeSp = fontSizeSp,
-                                    onTap = { showControls = !showControls }
-                                )
-
+                            AnnotatablePageContent(
+                                bookTitle = book.title,
+                                pageIndex = currentPageIndex,
+                                totalPages = book.chapters.size,
+                                pageText = chapter.content,
+                                textColor = Color.Black,
+                                fontSizeSp = fontSizeSp,
+                                onTap = { showHud = !showHud }
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(48.dp))
