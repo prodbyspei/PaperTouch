@@ -140,6 +140,39 @@ fun PaperTouchApp() {
         animationSpec = tween(durationMillis = 500),
         label = "paper_warmth"
     )
+    // Ortam ışığına göre 1.2 saniyelik yumuşak, göz yormayan parlaklık geçişi
+    val targetBrightness = if (engineState.ambientSyncEnabled && engineState.isMatteMode && ambientLux >= 0f) {
+        computeAdaptiveBrightness(ambientLux)
+    } else {
+        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    }
+
+    val animatedBrightness by animateFloatAsState(
+        targetValue = if (targetBrightness >= 0f) targetBrightness else 0.5f,
+        animationSpec = tween(durationMillis = 1200),
+        label = "adaptive_brightness"
+    )
+
+    val activity = context as? Activity
+    LaunchedEffect(targetBrightness, animatedBrightness) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val params = window.attributes
+        params.screenBrightness = if (targetBrightness < 0f) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            animatedBrightness.coerceIn(0.08f, 0.95f)
+        }
+        window.attributes = params
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val window = activity?.window ?: return@onDispose
+            val params = window.attributes
+            params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = params
+        }
+    }
 
     // Dosya seçici (PDF, EPUB, TXT)
     val filePicker = rememberLauncherForActivityResult(
