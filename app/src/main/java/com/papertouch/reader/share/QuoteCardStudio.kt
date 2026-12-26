@@ -115,11 +115,10 @@ enum class QuoteTheme(
     )
 }
 
-private data class ActiveSelection(
+private data class LiveSelection(
     val paragraphIndex: Int,
     val startChar: Int,
     val endChar: Int,
-    val selectedText: String,
     val existing: BookAnnotation? = null
 )
 
@@ -132,6 +131,47 @@ private fun findWordBounds(text: String, offset: Int): Pair<Int, Int> {
     while (end < text.length && !text[end].isWhitespace()) end++
     if (start == end && end < text.length) end++
     return start to end
+}
+
+private fun expandStartLeft(text: String, currentStart: Int): Int {
+    var i = (currentStart - 1).coerceAtLeast(0)
+    while (i > 0 && text[i].isWhitespace()) i--
+    while (i > 0 && !text[i - 1].isWhitespace()) i--
+    return i
+}
+
+private fun shrinkStartRight(text: String, currentStart: Int, currentEnd: Int): Int {
+    var i = currentStart
+    while (i < currentEnd && !text[i].isWhitespace()) i++
+    while (i < currentEnd && text[i].isWhitespace()) i++
+    return if (i < currentEnd) i else currentStart
+}
+
+private fun shrinkEndLeft(text: String, currentStart: Int, currentEnd: Int): Int {
+    var i = (currentEnd - 1).coerceAtLeast(currentStart)
+    while (i > currentStart && !text[i].isWhitespace()) i--
+    while (i > currentStart && text[i].isWhitespace()) i--
+    val candidate = i + 1
+    return if (candidate > currentStart) candidate else currentEnd
+}
+
+private fun expandEndRight(text: String, currentEnd: Int): Int {
+    var i = currentEnd.coerceAtMost(text.length)
+    while (i < text.length && text[i].isWhitespace()) i++
+    while (i < text.length && !text[i].isWhitespace()) i++
+    return i
+}
+
+private fun findSentenceBounds(text: String, start: Int, end: Int): Pair<Int, Int> {
+    if (text.isEmpty()) return 0 to 0
+    var s = start.coerceIn(0, text.lastIndex)
+    while (s > 0 && text[s - 1] !in charArrayOf('.', '!', '?', '\n')) s--
+    while (s < text.length && text[s].isWhitespace()) s++
+
+    var e = end.coerceIn(s, text.length)
+    while (e < text.length && text[e] !in charArrayOf('.', '!', '?', '\n')) e++
+    if (e < text.length && text[e] in charArrayOf('.', '!', '?')) e++
+    return s to e
 }
 
 fun renderQuoteCardBitmap(
@@ -302,11 +342,6 @@ fun shareGeneralImage(context: Context, uri: Uri) {
     context.startActivity(Intent.createChooser(intent, "Alıntı Kartını Paylaş"))
 }
 
-/**
- * Kindle tarzı kelime seçimi:
- * Bir kelimeye uzun basıp sürükle -> kelimeler anlık seçilir, bırakınca menü açılır.
- * Daha önce altı çizilmiş bir yere dokun -> düzenle veya hikaye kartı yap.
- */
 @Composable
 fun AnnotatablePageContent(
     bookTitle: String,
@@ -321,7 +356,8 @@ fun AnnotatablePageContent(
     var annotations by remember(bookTitle) {
         mutableStateOf(AnnotationStore.loadForBook(context, bookTitle))
     }
-    var activeSelection by remember { mutableStateOf<ActiveSelection?>(null) }
+    var liveSelection by remember(pageIndex, bookTitle) { mutableStateOf<LiveSelection?>(null) }
+    var noteEditorSelection by remember { mutableStateOf<Pair<LiveSelection, String>?>(null) }
     var quoteStudioText by remember { mutableStateOf<String?>(null) }
     var showNotesList by remember { mutableStateOf(false) }
 
@@ -339,7 +375,9 @@ fun AnnotatablePageContent(
             var dragSelStart by remember(paragraph) { mutableIntStateOf(-1) }
             var dragSelEnd by remember(paragraph) { mutableIntStateOf(-1) }
 
-            val styledText = remember(paragraph, paraAnnotations, dragSelStart, dragSelEnd) {
+            val activeInThisPara = liveSelection?.takeIf { it.paragraphIndex == index }
+
+            val styledText = remember(paragraph, paraAnnotations, dragSelStart, dragSelEnd, activeInThisPara) {
                 buildAnnotatedString {
                     append(paragraph)
                     paraAnnotations.forEach { ann ->
@@ -356,11 +394,15 @@ fun AnnotatablePageContent(
                             }
                         }
                     }
-                    if (dragSelStart >= 0 && dragSelEnd > dragSelStart) {
+
+                    // Canlı seçili alan (sürüklerken veya ince ayar yaparken)
+                    val selStart = if (dragSelStart >= 0) dragSelStart else activeInThisPara?.startChar ?: -1
+                    val selEnd = if (dragSelEnd > 0) dragSelEnd else activeInThisPara?.endChar ?: -1
+                    if (selStart >= 0 && selEnd > selStart) {
                         addStyle(
                             style = SpanStyle(background = Color(0x553B82F6)),
-                            start = dragSelStart.coerceIn(0, paragraph.length),
-                            end = dragSelEnd.coerceIn(0, paragraph.length)
+                            start = selStart.coerceIn(0, paragraph.length),
+                            end = selEnd.coerceIn(0, paragraph.length)
                         )
                     }
                 }
@@ -380,9 +422,13 @@ fun AnnotatablePageContent(
                     onTextLayout = { layoutResult = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(paragraph, paraAnnotations) {
+                        .pointerInput(paragraph, paraAnnotations, liveSelection) {
                             detectTapGestures(
                                 onTap = { tapOffset ->
+                                    if (liveSelection != null) {
+                                        liveSelection = null
+                                        return@detectTapGestures
+                                    }
                                     val layout = layoutResult
                                     if (layout != null) {
                                         val charPos = layout.getOffsetForPosition(tapOffset)
@@ -392,11 +438,11 @@ fun AnnotatablePageContent(
                                             charPos in s..e
                                         }
                                         if (hit != null) {
-                                            activeSelection = ActiveSelection(
+                                            liveSelection = LiveSelection(
                                                 paragraphIndex = index,
-                                                startChar = hit.startChar,
-                                                endChar = if (hit.endChar <= 0) paragraph.length else hit.endChar,
-                                                selectedText = hit.quoteText,
+                                                startChar = hit.startChar.coerceIn(0, paragraph.length),
+                                                endChar = (if (hit.endChar <= 0) paragraph.length else hit.endChar)
+                                                    .coerceIn(0, paragraph.length),
                                                 existing = hit
                                             )
                                             return@detectTapGestures
@@ -435,16 +481,12 @@ fun AnnotatablePageContent(
                                     val s = dragSelStart.coerceIn(0, paragraph.length)
                                     val e = dragSelEnd.coerceIn(s, paragraph.length)
                                     if (e > s) {
-                                        val chosen = paragraph.substring(s, e).trim()
-                                        if (chosen.isNotEmpty()) {
-                                            activeSelection = ActiveSelection(
-                                                paragraphIndex = index,
-                                                startChar = s,
-                                                endChar = e,
-                                                selectedText = chosen,
-                                                existing = null
-                                            )
-                                        }
+                                        liveSelection = LiveSelection(
+                                            paragraphIndex = index,
+                                            startChar = s,
+                                            endChar = e,
+                                            existing = null
+                                        )
                                     }
                                     dragSelStart = -1
                                     dragSelEnd = -1
@@ -457,7 +499,75 @@ fun AnnotatablePageContent(
                         }
                 )
 
-                // Bu paragraftaki notları hemen altında şık kartlar halinde göster
+                // Profesyonel Kindle Tarzı Yüzen Seçim & Düzeltme Çubuğu
+                if (activeInThisPara != null) {
+                    val chosenText = paragraph
+                        .substring(
+                            activeInThisPara.startChar.coerceIn(0, paragraph.length),
+                            activeInThisPara.endChar.coerceIn(0, paragraph.length)
+                        )
+                        .trim()
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SelectionFloatingBar(
+                        hasExisting = activeInThisPara.existing != null,
+                        onExpandLeft = {
+                            val newStart = expandStartLeft(paragraph, activeInThisPara.startChar)
+                            liveSelection = activeInThisPara.copy(startChar = newStart)
+                        },
+                        onShrinkLeft = {
+                            val newStart = shrinkStartRight(paragraph, activeInThisPara.startChar, activeInThisPara.endChar)
+                            liveSelection = activeInThisPara.copy(startChar = newStart)
+                        },
+                        onShrinkRight = {
+                            val newEnd = shrinkEndLeft(paragraph, activeInThisPara.startChar, activeInThisPara.endChar)
+                            liveSelection = activeInThisPara.copy(endChar = newEnd)
+                        },
+                        onExpandRight = {
+                            val newEnd = expandEndRight(paragraph, activeInThisPara.endChar)
+                            liveSelection = activeInThisPara.copy(endChar = newEnd)
+                        },
+                        onSelectSentence = {
+                            val (s, e) = findSentenceBounds(paragraph, activeInThisPara.startChar, activeInThisPara.endChar)
+                            liveSelection = activeInThisPara.copy(startChar = s, endChar = e)
+                        },
+                        onPickColor = { color ->
+                            if (chosenText.isNotEmpty()) {
+                                AnnotationStore.upsert(
+                                    context,
+                                    BookAnnotation(
+                                        id = activeInThisPara.existing?.id
+                                            ?: "${bookTitle}_${pageIndex}_${index}_${activeInThisPara.startChar}_${System.currentTimeMillis()}",
+                                        bookTitle = bookTitle,
+                                        pageIndex = pageIndex,
+                                        paragraphIndex = index,
+                                        startChar = activeInThisPara.startChar,
+                                        endChar = activeInThisPara.endChar,
+                                        quoteText = chosenText,
+                                        highlightColor = color,
+                                        note = activeInThisPara.existing?.note ?: ""
+                                    )
+                                )
+                                annotations = AnnotationStore.loadForBook(context, bookTitle)
+                            }
+                            liveSelection = null
+                        },
+                        onAddNote = {
+                            if (chosenText.isNotEmpty()) {
+                                noteEditorSelection = activeInThisPara to chosenText
+                            }
+                        },
+                        onShareStory = {
+                            if (chosenText.isNotEmpty()) {
+                                liveSelection = null
+                                quoteStudioText = chosenText
+                            }
+                        },
+                        onDismiss = { liveSelection = null }
+                    )
+                }
+
+                // Kayıtlı notlar
                 paraAnnotations.filter { it.note.isNotBlank() }.forEach { ann ->
                     Spacer(modifier = Modifier.height(6.dp))
                     Surface(
@@ -466,13 +576,13 @@ fun AnnotatablePageContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                activeSelection = ActiveSelection(
+                                val sel = LiveSelection(
                                     paragraphIndex = index,
                                     startChar = ann.startChar,
                                     endChar = ann.endChar,
-                                    selectedText = ann.quoteText,
                                     existing = ann
                                 )
+                                noteEditorSelection = sel to ann.quoteText
                             }
                     ) {
                         Text(
@@ -505,49 +615,45 @@ fun AnnotatablePageContent(
         }
     }
 
-    // 1. Seçili Kelime / Alıntı İşlem Penceresi
-    activeSelection?.let { sel ->
-        ParagraphActionDialog(
-            paragraphText = sel.selectedText,
-            initialColor = sel.existing?.highlightColor ?: HighlightColor.YELLOW,
+    // Sadece "Not" butonuna basınca açılan sade not penceresi
+    noteEditorSelection?.let { (sel, chosenText) ->
+        NoteEditorDialog(
+            quoteText = chosenText,
             initialNote = sel.existing?.note ?: "",
-            onDismiss = { activeSelection = null },
-            onSave = { color, note ->
+            onDismiss = { noteEditorSelection = null },
+            onSave = { noteText ->
                 AnnotationStore.upsert(
                     context,
                     BookAnnotation(
-                        id = sel.existing?.id ?: "${bookTitle}_${pageIndex}_${sel.paragraphIndex}_${sel.startChar}_${System.currentTimeMillis()}",
+                        id = sel.existing?.id
+                            ?: "${bookTitle}_${pageIndex}_${sel.paragraphIndex}_${sel.startChar}_${System.currentTimeMillis()}",
                         bookTitle = bookTitle,
                         pageIndex = pageIndex,
                         paragraphIndex = sel.paragraphIndex,
                         startChar = sel.startChar,
                         endChar = sel.endChar,
-                        quoteText = sel.selectedText,
-                        highlightColor = color,
-                        note = note.trim()
+                        quoteText = chosenText,
+                        highlightColor = sel.existing?.highlightColor ?: HighlightColor.YELLOW,
+                        note = noteText.trim()
                     )
                 )
                 annotations = AnnotationStore.loadForBook(context, bookTitle)
-                activeSelection = null
-            },
-            onOpenQuoteStudio = { selectedText ->
-                activeSelection = null
-                quoteStudioText = selectedText
+                noteEditorSelection = null
+                liveSelection = null
             }
         )
     }
 
-    // 2. Instagram Hikaye Alıntı Stüdyosu
+    // Sadece "Hikaye" butonuna basınca açılan Instagram Alıntı Stüdyosu
     quoteStudioText?.let { textToShare ->
         QuoteStudioDialog(
             initialQuote = textToShare,
             bookTitle = bookTitle,
-            pageLabel = "Bölüm / Sayfa ${pageIndex + 1} • $totalPages",
+            pageLabel = "Bölüm / Sayfa ${pageIndex + 1} •$totalPages",
             onDismiss = { quoteStudioText = null }
         )
     }
 
-    // 3. Kayıtlı Tüm Notlar ve Altı Çizilenler Listesi
     if (showNotesList) {
         AnnotationsListDialog(
             annotations = annotations,
@@ -561,15 +667,115 @@ fun AnnotatablePageContent(
 }
 
 @Composable
-private fun ParagraphActionDialog(
-    paragraphText: String,
-    initialColor: HighlightColor,
+private fun SelectionFloatingBar(
+    hasExisting: Boolean,
+    onExpandLeft: () -> Unit,
+    onShrinkLeft: () -> Unit,
+    onShrinkRight: () -> Unit,
+    onExpandRight: () -> Unit,
+    onSelectSentence: () -> Unit,
+    onPickColor: (HighlightColor) -> Unit,
+    onAddNote: () -> Unit,
+    onShareStory: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF1F1D1A),
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            // 1. Satır: Hassas Kelime Sınırı Düzeltme + Tüm Cümle + Kapat
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MiniChip("◀ Baş", onExpandLeft)
+                    MiniChip("Baş ▶", onShrinkLeft)
+                    MiniChip("◀ Son", onShrinkRight)
+                    MiniChip("Son ▶", onExpandRight)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MiniChip("Cümle", onSelectSentence, highlight = true)
+                    MiniChip("✕", onDismiss)
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = Color(0x22FFFFFF)
+            )
+
+            // 2. Satır: Tek Dokunuşla Renkler + Not + Hikaye Kartı
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        HighlightColor.YELLOW,
+                        HighlightColor.SAGE,
+                        HighlightColor.ROSE,
+                        HighlightColor.SKY
+                    ).forEach { colorOption ->
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(colorOption.argb).copy(alpha = 0.95f))
+                                .border(1.dp, Color(0x55FFFFFF), CircleShape)
+                                .clickable { onPickColor(colorOption) }
+                        )
+                    }
+                    if (hasExisting) {
+                        MiniChip("Sil", { onPickColor(HighlightColor.NONE) })
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MiniChip("Not", onAddNote)
+                    MiniChip("Hikaye", onShareStory, highlight = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniChip(
+    text: String,
+    onClick: () -> Unit,
+    highlight: Boolean = false
+) {
+    Surface(
+        color = if (highlight) Color(0xFFC5A368) else Color(0xFF312E29),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            color = if (highlight) Color(0xFF191816) else Color(0xFFF3ECE0),
+            fontSize = 11.sp,
+            fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun NoteEditorDialog(
+    quoteText: String,
     initialNote: String,
     onDismiss: () -> Unit,
-    onSave: (HighlightColor, String) -> Unit,
-    onOpenQuoteStudio: (String) -> Unit
+    onSave: (String) -> Unit
 ) {
-    var selectedColor by remember { mutableStateOf(initialColor) }
     var noteText by remember { mutableStateOf(initialNote) }
 
     Dialog(
@@ -580,332 +786,16 @@ private fun ParagraphActionDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(20.dp),
             color = Color(0xFFF6F1E7)
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(20.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
+            Column(modifier = Modifier.padding(20.dp)) {
                 Text(
-                    text = "Seçili Alıntı",
-                    fontSize = 18.sp,
+                    text = "Alıntıya Not Ekle",
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF23201C)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "“${if (paragraphText.length > 160) paragraphText.take(160) + "..." else paragraphText}”",
-                    fontSize = 14.sp,
-                    fontStyle = FontStyle.Italic,
-                    fontFamily = FontFamily.Serif,
-                    color = Color(0xFF4A443B)
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Altını Çiz / Vurgula",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF3A352E)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HighlightColor.entries.forEach { colorOption ->
-                        val isSelected = selectedColor == colorOption
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (colorOption == HighlightColor.NONE) Color(0xFFE6DFD3)
-                                    else Color(colorOption.argb).copy(alpha = 0.9f)
-                                )
-                                .border(
-                                    width = if (isSelected) 3.dp else 1.dp,
-                                    color = if (isSelected) Color(0xFF23201C) else Color(0x44000000),
-                                    shape = CircleShape
-                                )
-                                .clickable { selectedColor = colorOption },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (colorOption == HighlightColor.NONE) {
-                                Text("✕", fontSize = 14.sp, color = Color(0xFF5A5248))
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    label = { Text("Bu alıntıya not ekle") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
-                    maxLines = 4
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = { onOpenQuoteStudio(paragraphText) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2B2620))
-                ) {
-                    Text("Instagram Hikaye Alıntı Kartı Oluştur", color = Color(0xFFF6F1E7))
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("Vazgeç", color = Color(0xFF6B6258))
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = { onSave(selectedColor, noteText) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6E573B))
-                    ) {
-                        Text("Kaydet", color = Color.White)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuoteStudioDialog(
-    initialQuote: String,
-    bookTitle: String,
-    pageLabel: String,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    var editableQuote by remember { mutableStateOf(initialQuote) }
-    var selectedTheme by remember { mutableStateOf(QuoteTheme.PAPER_CREAM) }
-
-    val previewBitmap = remember(editableQuote, bookTitle, pageLabel, selectedTheme) {
-        renderQuoteCardBitmap(editableQuote, bookTitle, pageLabel, selectedTheme)
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xFF1D1B19)
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "Alıntı Kartı Stüdyosu",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF3ECE0)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Image(
-                    bitmap = previewBitmap.asImageBitmap(),
-                    contentDescription = "Alıntı Kartı Önizleme",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth(0.62f)
-                        .aspectRatio(9f / 16f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    QuoteTheme.entries.forEach { theme ->
-                        val active = selectedTheme == theme
-                        Surface(
-                            color = if (active) Color(0xFFC5A368) else Color(0xFF2D2A26),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { selectedTheme = theme }
-                        ) {
-                            Text(
-                                text = theme.title,
-                                color = if (active) Color(0xFF191816) else Color(0xFFE0D8CC),
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = editableQuote,
-                    onValueChange = { editableQuote = it },
-                    label = { Text("Alıntı metnini düzenle / kısalt", color = Color(0xFFB5ACA0)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 4,
-                    textStyle = TextStyle(
-                        color = Color(0xFFF3ECE0),
-                        fontSize = 13.sp
-                    )
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Button(
-                    onClick = { shareToInstagramStory(context, previewBitmap) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC5A368))
-                ) {
-                    Text(
-                        text = "Instagram Hikayeye At",
-                        color = Color(0xFF191816),
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val uri = saveQuoteBitmapToGallery(context, previewBitmap)
-                            if (uri != null) {
-                                shareGeneralImage(context, uri)
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color(0x55F3ECE0))
-                    ) {
-                        Text("Diğer / Paylaş", color = Color(0xFFF3ECE0), fontSize = 13.sp)
-                    }
-
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(0.6f)
-                    ) {
-                        Text("Kapat", color = Color(0xFFB5ACA0))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AnnotationsListDialog(
-    annotations: List<BookAnnotation>,
-    onDismiss: () -> Unit,
-    onShareQuote: (String) -> Unit
-) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xFFF6F1E7)
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(20.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Text(
-                    text = "Altı Çizilenler & Notlar",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF23201C)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                annotations.forEachIndexed { idx, item ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (item.highlightColor != HighlightColor.NONE)
-                                    Color(item.highlightColor.argb).copy(alpha = 0.35f)
-                                else Color(0x12000000)
-                            )
-                            .padding(12.dp)
-                    ) {
-                        Text(
-                            text = "Sayfa ${item.pageIndex + 1}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF6B6258)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "“${item.quoteText}”",
-                            fontSize = 14.sp,
-                            fontFamily = FontFamily.Serif,
-                            color = Color(0xFF23201C)
-                        )
-                        if (item.note.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Not: ${item.note}",
-                                fontSize = 13.sp,
-                                fontStyle = FontStyle.Italic,
-                                color = Color(0xFF4F473E)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        TextButton(
-                            onClick = { onShareQuote(item.quoteText) },
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text("Hikaye Kartı Yap →", color = Color(0xFF6E573B), fontSize = 13.sp)
-                        }
-                    }
-                    if (idx < annotations.lastIndex) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = Color(0x22000000))
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End)
-                ) {
-                    Text("Kapat", color = Color(0xFF23201C))
-                }
-            }
-        }
-    }
-}
+                    text
