@@ -120,6 +120,7 @@ fun PaperTouchApp() {
     var showTuningSheet by remember { mutableStateOf(false) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var eInkFlashAlpha by remember { mutableFloatStateOf(0f) }
+    val textScrollState = rememberScrollState()
 
     // PDF sayfa bitmap'i
     var pdfBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -251,6 +252,7 @@ fun PaperTouchApp() {
                     inkSoftness = engineState.inkSoftness,
                     widthPx = viewportSize.width.toFloat(),
                     heightPx = viewportSize.height.toFloat()
+                    scrollOffset = if (currentBook is LoadedBook.TextBook) textScrollState.value.toFloat() else 0f
                 )
                 .background(Color.White)
                 .clickable(
@@ -263,9 +265,8 @@ fun PaperTouchApp() {
             when (val book = currentBook) {
                 is LoadedBook.TextBook -> {
                     val chapter = book.chapters.getOrNull(currentPageIndex)
-                    val scrollState = rememberScrollState()
                     LaunchedEffect(currentPageIndex, currentBook) {
-                        scrollState.scrollTo(0)
+                        textScrollState.scrollTo(0)
                     }
 
                     Column(
@@ -273,7 +274,7 @@ fun PaperTouchApp() {
                             .fillMaxSize()
                             .statusBarsPadding()
                             .navigationBarsPadding()
-                            .verticalScroll(scrollState)
+                            .verticalScroll(textScrollState)
                             .padding(horizontal = 26.dp, vertical = 72.dp)
                     ) {
                         Text(
