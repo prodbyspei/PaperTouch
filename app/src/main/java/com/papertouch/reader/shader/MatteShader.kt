@@ -134,7 +134,8 @@ data class MatteEngineState(
     val grainStrength: Float = 0.50f,
     val inkSoftness: Float = 0.65f,
     val ambientSyncEnabled: Boolean = true,
-    val eInkRefreshEnabled: Boolean = true
+    val eInkRefreshEnabled: Boolean = true,
+    val realisticPaperScroll: Boolean = true
 )
 
 @Composable
