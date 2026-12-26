@@ -6,10 +6,10 @@ import org.json.JSONObject
 
 enum class HighlightColor(val label: String, val argb: Long) {
     NONE("Yok", 0x00000000L),
-    YELLOW("Sarı", 0x55E8C547L),
-    SAGE("Adaçayı", 0x557FB08CL),
-    ROSE("Gül", 0x55DF8E9DL),
-    SKY("Gökyüzü", 0x557EB2DDL);
+    YELLOW("Sarı", 0x66E8C547L),
+    SAGE("Adaçayı", 0x667FB08CL),
+    ROSE("Gül", 0x66DF8E9DL),
+    SKY("Gökyüzü", 0x667EB2DDL);
 
     companion object {
         fun fromName(name: String): HighlightColor =
@@ -22,6 +22,8 @@ data class BookAnnotation(
     val bookTitle: String,
     val pageIndex: Int,
     val paragraphIndex: Int,
+    val startChar: Int = 0,
+    val endChar: Int = -1,
     val quoteText: String,
     val highlightColor: HighlightColor = HighlightColor.NONE,
     val note: String = "",
@@ -29,7 +31,7 @@ data class BookAnnotation(
 )
 
 object AnnotationStore {
-    private const val PREFS_NAME = "papertouch_annotations_v1"
+    private const val PREFS_NAME = "papertouch_annotations_v2"
     private const val KEY_ITEMS = "items_json"
 
     fun loadAll(context: Context): List<BookAnnotation> {
@@ -46,6 +48,8 @@ object AnnotationStore {
                         bookTitle = o.optString("bookTitle"),
                         pageIndex = o.optInt("pageIndex"),
                         paragraphIndex = o.optInt("paragraphIndex"),
+                        startChar = o.optInt("startChar", 0),
+                        endChar = o.optInt("endChar", -1),
                         quoteText = o.optString("quoteText"),
                         highlightColor = HighlightColor.fromName(o.optString("color")),
                         note = o.optString("note"),
@@ -63,11 +67,7 @@ object AnnotationStore {
 
     fun upsert(context: Context, item: BookAnnotation) {
         val all = loadAll(context).toMutableList()
-        all.removeAll {
-            it.bookTitle == item.bookTitle &&
-                it.pageIndex == item.pageIndex &&
-                it.paragraphIndex == item.paragraphIndex
-        }
+        all.removeAll { it.id == item.id }
         if (item.highlightColor != HighlightColor.NONE || item.note.isNotBlank()) {
             all.add(item)
         }
@@ -83,6 +83,8 @@ object AnnotationStore {
                     put("bookTitle", item.bookTitle)
                     put("pageIndex", item.pageIndex)
                     put("paragraphIndex", item.paragraphIndex)
+                    put("startChar", item.startChar)
+                    put("endChar", item.endChar)
                     put("quoteText", item.quoteText)
                     put("color", item.highlightColor.name)
                     put("note", item.note)
