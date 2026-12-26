@@ -1,5 +1,9 @@
 package com.papertouch.reader
 
+import android.app.Activity
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
+import com.papertouch.reader.sensor.computeAdaptiveBrightness
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
