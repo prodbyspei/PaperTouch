@@ -1,5 +1,6 @@
 package com.papertouch.reader
 
+import com.papertouch.reader.share.AnnotatablePageContent
 import android.app.Activity
 import android.view.WindowManager
 import androidx.compose.runtime.DisposableEffect
@@ -298,13 +299,15 @@ fun PaperTouchApp() {
                                 lineHeight = (fontSizeSp + 12f).sp
                             )
                             Spacer(modifier = Modifier.height(20.dp))
-                            Text(
-                                text = chapter.content,
-                                fontSize = fontSizeSp.sp,
-                                lineHeight = (fontSizeSp * 1.62f).sp,
-                                fontFamily = FontFamily.Serif,
-                                color = Color.Black
-                            )
+                                                            AnnotatablePageContent(
+                                    bookTitle = book.title,
+                                    pageIndex = currentPageIndex,
+                                    totalPages = book.chapters.size,
+                                    pageText = chapter.content,
+                                    textColor = Color.Black,
+                                    fontSizeSp = fontSizeSp
+                                )
+
                         }
 
                         Spacer(modifier = Modifier.height(48.dp))
