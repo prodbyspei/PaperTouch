@@ -131,7 +131,7 @@ const val MATTE_PAPER_AGSL = """
 data class MatteEngineState(
     val isMatteMode: Boolean = true,
     val paperWarmth: Float = 0.55f,
-    val grainStrength: Float = 0.80f,
+    val grainStrength: Float = 0.50f,
     val inkSoftness: Float = 0.65f,
     val ambientSyncEnabled: Boolean = true,
     val eInkRefreshEnabled: Boolean = true
