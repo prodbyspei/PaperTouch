@@ -305,7 +305,8 @@ fun PaperTouchApp() {
                                     totalPages = book.chapters.size,
                                     pageText = chapter.content,
                                     textColor = Color.Black,
-                                    fontSizeSp = fontSizeSp
+                                    fontSizeSp = fontSizeSp,
+                                    onTap = { showControls = !showControls }
                                 )
 
                         }
