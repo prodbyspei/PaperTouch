@@ -17,12 +17,12 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,19 +48,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -107,9 +115,25 @@ enum class QuoteTheme(
     )
 }
 
-/**
- * 1080x1920 (9:16) yüksek çözünürlüklü Instagram Story alıntı kartı üretir.
- */
+private data class ActiveSelection(
+    val paragraphIndex: Int,
+    val startChar: Int,
+    val endChar: Int,
+    val selectedText: String,
+    val existing: BookAnnotation? = null
+)
+
+private fun findWordBounds(text: String, offset: Int): Pair<Int, Int> {
+    if (text.isEmpty()) return 0 to 0
+    val safe = offset.coerceIn(0, text.lastIndex)
+    var start = safe
+    var end = safe
+    while (start > 0 && !text[start - 1].isWhitespace()) start--
+    while (end < text.length && !text[end].isWhitespace()) end++
+    if (start == end && end < text.length) end++
+    return start to end
+}
+
 fun renderQuoteCardBitmap(
     quote: String,
     bookTitle: String,
@@ -121,21 +145,17 @@ fun renderQuoteCardBitmap(
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    // 1. Arka plan
     canvas.drawColor(theme.bgColor)
 
-    // 2. İnce mat kağıt dokusu (prosedürel grain)
     val grainPaint = Paint()
     val rng = Random(42)
     for (i in 0 until 7500) {
         val x = rng.nextFloat() * width
         val y = rng.nextFloat() * height
-        val isDark = rng.nextBoolean()
-        grainPaint.color = if (isDark) 0x0A000000 else 0x0AFFFFFF
+        grainPaint.color = if (rng.nextBoolean()) 0x0A000000 else 0x0AFFFFFF
         canvas.drawCircle(x, y, rng.nextFloat() * 2.2f + 0.6f, grainPaint)
     }
 
-    // 3. Zarif dış çerçeve
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
@@ -144,7 +164,6 @@ fun renderQuoteCardBitmap(
     }
     canvas.drawRoundRect(RectF(68f, 110f, width - 68f, height - 110f), 28f, 28f, borderPaint)
 
-    // 4. Üst başlık
     val topLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = theme.subtleColor
         textSize = 26f
@@ -154,7 +173,6 @@ fun renderQuoteCardBitmap(
     }
     canvas.drawText("KİTAP ALINTISI", width / 2f, 225f, topLabelPaint)
 
-    // 5. Alıntı metni boyutu (uzunluğa göre otomatik ayar)
     val cleanQuote = quote.trim()
     val quoteFontSize = when {
         cleanQuote.length < 110 -> 58f
@@ -180,7 +198,6 @@ fun renderQuoteCardBitmap(
     val blockHeight = staticLayout.height
     val startY = ((height - blockHeight) / 2f - 40f).coerceIn(360f, 760f)
 
-    // 6. Büyük dekoratif tırnak işareti
     val quoteMarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = theme.accentColor
         alpha = 110
@@ -189,13 +206,11 @@ fun renderQuoteCardBitmap(
     }
     canvas.drawText("“", 112f, startY - 12f, quoteMarkPaint)
 
-    // 7. Alıntı metnini çiz
     canvas.save()
     canvas.translate(120f, startY)
     staticLayout.draw(canvas)
     canvas.restore()
 
-    // 8. Alt ayırıcı çizgi + Kaynak (Kitap adı & Sayfa)
     val footerY = (startY + blockHeight + 95f).coerceAtMost(height - 340f)
     val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = theme.accentColor
@@ -219,7 +234,6 @@ fun renderQuoteCardBitmap(
     }
     canvas.drawText(pageLabel, 120f, footerY + 114f, pagePaint)
 
-    // 9. Minimal alt imza
     val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = theme.subtleColor
         alpha = 150
@@ -275,7 +289,6 @@ fun shareToInstagramStory(context: Context, bitmap: Bitmap) {
         )
         context.startActivity(intent)
     } catch (_: Exception) {
-        // Instagram yüklü değilse genel paylaşım menüsünü aç
         shareGeneralImage(context, uri)
     }
 }
@@ -290,10 +303,10 @@ fun shareGeneralImage(context: Context, uri: Uri) {
 }
 
 /**
- * Sayfa metnini paragraf paragraf çizer.
- * Herhangi bir paragrafa UZUN BASINCA: Altını Çizme, Not Ekleme ve Instagram Alıntı Kartı açılır.
+ * Kindle tarzı kelime seçimi:
+ * Bir kelimeye uzun basıp sürükle -> kelimeler anlık seçilir, bırakınca menü açılır.
+ * Daha önce altı çizilmiş bir yere dokun -> düzenle veya hikaye kartı yap.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AnnotatablePageContent(
     bookTitle: String,
@@ -308,7 +321,7 @@ fun AnnotatablePageContent(
     var annotations by remember(bookTitle) {
         mutableStateOf(AnnotationStore.loadForBook(context, bookTitle))
     }
-    var activeParagraph by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var activeSelection by remember { mutableStateOf<ActiveSelection?>(null) }
     var quoteStudioText by remember { mutableStateOf<String?>(null) }
     var showNotesList by remember { mutableStateOf(false) }
 
@@ -318,46 +331,152 @@ fun AnnotatablePageContent(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         paragraphs.forEachIndexed { index, paragraph ->
-            val annotation = annotations.firstOrNull {
+            val paraAnnotations = annotations.filter {
                 it.pageIndex == pageIndex && it.paragraphIndex == index
             }
-            val highlightBg = if (annotation != null && annotation.highlightColor != HighlightColor.NONE) {
-                Color(annotation.highlightColor.argb)
-            } else {
-                Color.Transparent
+
+            var layoutResult by remember(paragraph) { mutableStateOf<TextLayoutResult?>(null) }
+            var dragSelStart by remember(paragraph) { mutableIntStateOf(-1) }
+            var dragSelEnd by remember(paragraph) { mutableIntStateOf(-1) }
+
+            val styledText = remember(paragraph, paraAnnotations, dragSelStart, dragSelEnd) {
+                buildAnnotatedString {
+                    append(paragraph)
+                    paraAnnotations.forEach { ann ->
+                        if (ann.highlightColor != HighlightColor.NONE) {
+                            val s = ann.startChar.coerceIn(0, paragraph.length)
+                            val e = (if (ann.endChar <= 0) paragraph.length else ann.endChar)
+                                .coerceIn(s, paragraph.length)
+                            if (e > s) {
+                                addStyle(
+                                    style = SpanStyle(background = Color(ann.highlightColor.argb)),
+                                    start = s,
+                                    end = e
+                                )
+                            }
+                        }
+                    }
+                    if (dragSelStart >= 0 && dragSelEnd > dragSelStart) {
+                        addStyle(
+                            style = SpanStyle(background = Color(0x553B82F6)),
+                            start = dragSelStart.coerceIn(0, paragraph.length),
+                            end = dragSelEnd.coerceIn(0, paragraph.length)
+                        )
+                    }
+                }
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(highlightBg)
-                    .combinedClickable(
-                        onClick = onTap,
-                        onLongClick = { activeParagraph = index to paragraph }
-                    )
-                    .padding(horizontal = if (highlightBg != Color.Transparent) 8.dp else 0.dp, vertical = 4.dp)
+                    .padding(bottom = 18.dp)
             ) {
                 Text(
-                    text = paragraph,
+                    text = styledText,
                     color = textColor,
                     fontSize = fontSizeSp.sp,
                     lineHeight = (fontSizeSp * 1.62f).sp,
-                    fontFamily = FontFamily.Serif
+                    fontFamily = FontFamily.Serif,
+                    onTextLayout = { layoutResult = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(paragraph, paraAnnotations) {
+                            detectTapGestures(
+                                onTap = { tapOffset ->
+                                    val layout = layoutResult
+                                    if (layout != null) {
+                                        val charPos = layout.getOffsetForPosition(tapOffset)
+                                        val hit = paraAnnotations.firstOrNull { ann ->
+                                            val s = ann.startChar.coerceIn(0, paragraph.length)
+                                            val e = if (ann.endChar <= 0) paragraph.length else ann.endChar
+                                            charPos in s..e
+                                        }
+                                        if (hit != null) {
+                                            activeSelection = ActiveSelection(
+                                                paragraphIndex = index,
+                                                startChar = hit.startChar,
+                                                endChar = if (hit.endChar <= 0) paragraph.length else hit.endChar,
+                                                selectedText = hit.quoteText,
+                                                existing = hit
+                                            )
+                                            return@detectTapGestures
+                                        }
+                                    }
+                                    onTap()
+                                }
+                            )
+                        }
+                        .pointerInput(paragraph) {
+                            var anchorStart = 0
+                            var anchorEnd = 0
+                            var currentPos = Offset.Zero
+
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    val layout = layoutResult ?: return@detectDragGesturesAfterLongPress
+                                    currentPos = startOffset
+                                    val charOffset = layout.getOffsetForPosition(startOffset)
+                                    val (wStart, wEnd) = findWordBounds(paragraph, charOffset)
+                                    anchorStart = wStart
+                                    anchorEnd = wEnd
+                                    dragSelStart = wStart
+                                    dragSelEnd = wEnd
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val layout = layoutResult ?: return@detectDragGesturesAfterLongPress
+                                    currentPos += dragAmount
+                                    val charOffset = layout.getOffsetForPosition(currentPos)
+                                    val (wStart, wEnd) = findWordBounds(paragraph, charOffset)
+                                    dragSelStart = minOf(anchorStart, wStart)
+                                    dragSelEnd = maxOf(anchorEnd, wEnd)
+                                },
+                                onDragEnd = {
+                                    val s = dragSelStart.coerceIn(0, paragraph.length)
+                                    val e = dragSelEnd.coerceIn(s, paragraph.length)
+                                    if (e > s) {
+                                        val chosen = paragraph.substring(s, e).trim()
+                                        if (chosen.isNotEmpty()) {
+                                            activeSelection = ActiveSelection(
+                                                paragraphIndex = index,
+                                                startChar = s,
+                                                endChar = e,
+                                                selectedText = chosen,
+                                                existing = null
+                                            )
+                                        }
+                                    }
+                                    dragSelStart = -1
+                                    dragSelEnd = -1
+                                },
+                                onDragCancel = {
+                                    dragSelStart = -1
+                                    dragSelEnd = -1
+                                }
+                            )
+                        }
                 )
 
-                if (annotation != null && annotation.note.isNotBlank()) {
+                // Bu paragraftaki notları hemen altında şık kartlar halinde göster
+                paraAnnotations.filter { it.note.isNotBlank() }.forEach { ann ->
                     Spacer(modifier = Modifier.height(6.dp))
                     Surface(
                         color = Color(0x14000000),
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { activeParagraph = index to paragraph }
+                            .clickable {
+                                activeSelection = ActiveSelection(
+                                    paragraphIndex = index,
+                                    startChar = ann.startChar,
+                                    endChar = ann.endChar,
+                                    selectedText = ann.quoteText,
+                                    existing = ann
+                                )
+                            }
                     ) {
                         Text(
-                            text = "Not: ${annotation.note}",
+                            text = "Not: ${ann.note}",
                             color = textColor.copy(alpha = 0.78f),
                             fontSize = 13.sp,
                             fontStyle = FontStyle.Italic,
@@ -369,7 +488,6 @@ fun AnnotatablePageContent(
             }
         }
 
-        // Kitapta kayıtlı not/alıntı varsa sayfa sonunda zarif bir erişim düğmesi göster
         if (annotations.isNotEmpty()) {
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
@@ -387,34 +505,33 @@ fun AnnotatablePageContent(
         }
     }
 
-    // 1. Paragraf İşlem Penceresi (Altını Çiz / Not Ekle / Alıntı Kartı)
-    activeParagraph?.let { (pIndex, pText) ->
-        val existing = annotations.firstOrNull {
-            it.pageIndex == pageIndex && it.paragraphIndex == pIndex
-        }
+    // 1. Seçili Kelime / Alıntı İşlem Penceresi
+    activeSelection?.let { sel ->
         ParagraphActionDialog(
-            paragraphText = pText,
-            initialColor = existing?.highlightColor ?: HighlightColor.NONE,
-            initialNote = existing?.note ?: "",
-            onDismiss = { activeParagraph = null },
+            paragraphText = sel.selectedText,
+            initialColor = sel.existing?.highlightColor ?: HighlightColor.YELLOW,
+            initialNote = sel.existing?.note ?: "",
+            onDismiss = { activeSelection = null },
             onSave = { color, note ->
                 AnnotationStore.upsert(
                     context,
                     BookAnnotation(
-                        id = existing?.id ?: "${bookTitle}_${pageIndex}_$pIndex",
+                        id = sel.existing?.id ?: "${bookTitle}_${pageIndex}_${sel.paragraphIndex}_${sel.startChar}_${System.currentTimeMillis()}",
                         bookTitle = bookTitle,
                         pageIndex = pageIndex,
-                        paragraphIndex = pIndex,
-                        quoteText = pText,
+                        paragraphIndex = sel.paragraphIndex,
+                        startChar = sel.startChar,
+                        endChar = sel.endChar,
+                        quoteText = sel.selectedText,
                         highlightColor = color,
                         note = note.trim()
                     )
                 )
                 annotations = AnnotationStore.loadForBook(context, bookTitle)
-                activeParagraph = null
+                activeSelection = null
             },
             onOpenQuoteStudio = { selectedText ->
-                activeParagraph = null
+                activeSelection = null
                 quoteStudioText = selectedText
             }
         )
@@ -472,17 +589,18 @@ private fun ParagraphActionDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = "Paragraf İşlemleri",
+                    text = "Seçili Alıntı",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF23201C)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (paragraphText.length > 120) paragraphText.take(120) + "..." else paragraphText,
-                    fontSize = 13.sp,
+                    text = "“${if (paragraphText.length > 160) paragraphText.take(160) + "..." else paragraphText}”",
+                    fontSize = 14.sp,
                     fontStyle = FontStyle.Italic,
-                    color = Color(0xFF5C554B)
+                    fontFamily = FontFamily.Serif,
+                    color = Color(0xFF4A443B)
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -527,7 +645,7 @@ private fun ParagraphActionDialog(
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
-                    label = { Text("Bu paragrafa not ekle") },
+                    label = { Text("Bu alıntıya not ekle") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
                     maxLines = 4
@@ -604,7 +722,6 @@ private fun QuoteStudioDialog(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Canlı 9:16 Kart Önizlemesi
                 Image(
                     bitmap = previewBitmap.asImageBitmap(),
                     contentDescription = "Alıntı Kartı Önizleme",
@@ -618,7 +735,6 @@ private fun QuoteStudioDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 4 Tema Seçici
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -638,7 +754,7 @@ private fun QuoteStudioDialog(
                                 fontSize = 12.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -646,14 +762,13 @@ private fun QuoteStudioDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Alıntı metnini kırpıp düzenleme alanı
                 OutlinedTextField(
                     value = editableQuote,
                     onValueChange = { editableQuote = it },
                     label = { Text("Alıntı metnini düzenle / kısalt", color = Color(0xFFB5ACA0)) },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 4,
-                    textStyle = androidx.compose.ui.text.TextStyle(
+                    textStyle = TextStyle(
                         color = Color(0xFFF3ECE0),
                         fontSize = 13.sp
                     )
@@ -756,7 +871,7 @@ private fun AnnotationsListDialog(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = item.quoteText,
+                            text = "“${item.quoteText}”",
                             fontSize = 14.sp,
                             fontFamily = FontFamily.Serif,
                             color = Color(0xFF23201C)
